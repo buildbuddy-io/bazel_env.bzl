@@ -520,3 +520,372 @@ if [[ "$actual_link" != "$expected_target" ]]; then
   echo "Error: auto-rebuild left .bazel_env pointing at '$actual_link', expected '$expected_target'"
   exit 1
 fi
+
+#### status_hook ####
+
+hook_ws=$(mktemp -d 2>/dev/null || mktemp -d -t 'hook_ws')
+hook_space_ws="$hook_ws/space dir/ws"
+mkdir -p "$hook_space_ws/nested"
+hook_marker="$hook_ws/hook_ran"
+trap 'rm -rf "$rebuild_stdout" "$rebuild_stderr" "$rebuild_marker" "$observation_file" "$repair_marker" "$stale_dir" "$hook_ws"; ln -sfn "$expected_target" "$build_workspace_directory/.bazel_env"' EXIT
+
+# print-path and update-symlink must never invoke status_hook.
+hook_print_path=$(PATH="/bin:/usr/bin" \
+  HOOK_MARKER_FILE="$hook_marker" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh print-path) || {
+  echo "hook_env print-path failed:"
+  echo "$hook_print_path"
+  exit 1
+}
+if [[ "$hook_print_path" != "$hook_space_ws/.hook_env/bin" ]]; then
+  echo "hook_env print-path mismatch: got '$hook_print_path', expected '$hook_space_ws/.hook_env/bin'"
+  exit 1
+fi
+if [[ -e "$hook_marker" ]]; then
+  echo "Error: status_hook ran during print-path"
+  exit 1
+fi
+
+hook_update_out=$(PATH="/bin:/usr/bin" \
+  HOOK_MARKER_FILE="$hook_marker" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh update-symlink 2>&1) || {
+  echo "hook_env update-symlink failed:"
+  echo "$hook_update_out"
+  exit 1
+}
+if [[ -n "$hook_update_out" ]]; then
+  echo "hook_env update-symlink printed unexpected output: $hook_update_out"
+  exit 1
+fi
+if [[ -e "$hook_marker" ]]; then
+  echo "Error: status_hook ran during update-symlink"
+  exit 1
+fi
+
+# Onboarding flow: no direnv on PATH, no .envrc, no marker tool on PATH, space in workspace path.
+# status_hook replaces the built-in direnv check so it runs and succeeds, and tools are listed after.
+hook_onboard_out=$(PATH="/bin:/usr/bin" \
+  HOOK_MARKER_FILE="$hook_marker" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh 2>&1) || {
+  echo "hook_env onboarding status failed:"
+  echo "$hook_onboard_out"
+  exit 1
+}
+if [[ ! -f "$hook_marker" ]]; then
+  echo "Error: status_hook did not run during status"
+  exit 1
+fi
+assert_contains "hook_data=root_hook_payload_ok" "$hook_onboard_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_onboard_out"
+assert_contains "hook_args=--hook-arg _main/status_hook_data.txt" "$hook_onboard_out"
+if [[ "$SH_BINARY_EMITS_RUN_ENVIRONMENT_INFO" != false ]]; then
+  assert_contains "hook_env=from_hook_env" "$hook_onboard_out"
+fi
+assert_contains "hook_name=hook_env" "$hook_onboard_out"
+assert_contains "hook_label=//:hook_env" "$hook_onboard_out"
+assert_contains "hook_dir=$hook_space_ws/.hook_env" "$hook_onboard_out"
+assert_contains "hook_symlink_path=.hook_env" "$hook_onboard_out"
+assert_contains "hook_marker_on_path=false" "$hook_onboard_out"
+assert_contains "hook_pwd=$hook_space_ws" "$hook_onboard_out"
+assert_contains "Tools available in PATH:" "$hook_onboard_out"
+assert_contains "* echo_tool:" "$hook_onboard_out"
+if echo "$hook_onboard_out" | grep -qF "direnv is not installed"; then
+  echo "Built-in direnv check should not run when status_hook is set:"
+  echo "$hook_onboard_out"
+  exit 1
+fi
+
+# Normal flow: bin directory on PATH makes BAZEL_ENV_MARKER discoverable by the hook.
+hook_normal_out=$(PATH="$hook_space_ws/.hook_env/bin:/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh 2>&1) || {
+  echo "hook_env normal status failed:"
+  echo "$hook_normal_out"
+  exit 1
+}
+assert_contains "hook_marker_on_path=true" "$hook_normal_out"
+
+# Non-zero exit code from status_hook propagates and suppresses tool listing.
+set +e
+hook_fail_out=$(PATH="/bin:/usr/bin" \
+  HOOK_EXIT_CODE=42 \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh 2>&1)
+hook_fail_rc=$?
+set -e
+if [[ "$hook_fail_rc" -ne 42 ]]; then
+  echo "Expected status_hook exit code 42, got $hook_fail_rc:"
+  echo "$hook_fail_out"
+  exit 1
+fi
+assert_contains "hook_exiting=42" "$hook_fail_out"
+if echo "$hook_fail_out" | grep -qF "Tools available in PATH:"; then
+  echo "Tools list should not be printed when status_hook exits non-zero:"
+  echo "$hook_fail_out"
+  exit 1
+fi
+
+# Direct invocation of the built status script outside the test's runfiles environment:
+# exercises all four runfiles discovery branches (sibling .runfiles dir, sibling
+# .runfiles_manifest, inherited relative RUNFILES_DIR, inherited relative
+# RUNFILES_MANIFEST_FILE) plus the missing-runfiles error path.
+hook_script_direct="$build_workspace_directory/bazel-out/bazel_env-opt/bin/hook_env.sh"
+hook_manifest_file="${hook_script_direct}.runfiles_manifest"
+if [[ ! -f "$hook_manifest_file" ]]; then
+  hook_manifest_file="${hook_script_direct}.runfiles/MANIFEST"
+fi
+test_runfiles_dir="${RUNFILES_DIR:-$(dirname "$PWD")}"
+
+hook_direct_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$hook_script_direct" 2>&1) || {
+  echo "Direct hook_env.sh invocation failed:"
+  echo "$hook_direct_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_direct_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_direct_out"
+
+# Branch 1: sibling .runfiles directory with cleared runfiles env.
+mkdir -p "$hook_ws/sibling_tree"
+ln -s "$build_workspace_directory/bazel-out/bazel_env-opt/bin/hook_env" "$hook_ws/sibling_tree/hook_env"
+ln -s "$hook_script_direct" "$hook_ws/sibling_tree/hook_env.sh"
+ln -s "$test_runfiles_dir" "$hook_ws/sibling_tree/hook_env.sh.runfiles"
+hook_sibling_tree_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$hook_ws/sibling_tree/hook_env.sh" 2>&1) || {
+  echo "Sibling .runfiles dir hook_env.sh invocation failed:"
+  echo "$hook_sibling_tree_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_sibling_tree_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_sibling_tree_out"
+
+# Branch 2: sibling .runfiles_manifest with no .runfiles directory and cleared runfiles env.
+mkdir -p "$hook_ws/sibling_manifest"
+ln -s "$build_workspace_directory/bazel-out/bazel_env-opt/bin/hook_env" "$hook_ws/sibling_manifest/hook_env"
+ln -s "$hook_script_direct" "$hook_ws/sibling_manifest/hook_env.sh"
+ln -s "$hook_manifest_file" "$hook_ws/sibling_manifest/hook_env.sh.runfiles_manifest"
+hook_sibling_manifest_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$hook_ws/sibling_manifest/hook_env.sh" 2>&1) || {
+  echo "Sibling .runfiles_manifest hook_env.sh invocation failed:"
+  echo "$hook_sibling_manifest_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_sibling_manifest_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_sibling_manifest_out"
+
+# Manifest-only override (--noenable_runfiles simulation) even when sibling .runfiles dir exists.
+hook_manifest_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  RUNFILES_MANIFEST_ONLY=1 \
+  RUNFILES_MANIFEST_FILE="$hook_manifest_file" \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$hook_ws/sibling_tree/hook_env.sh" 2>&1) || {
+  echo "Manifest-only override hook_env.sh invocation failed:"
+  echo "$hook_manifest_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_manifest_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_manifest_out"
+
+# Branch 3: inherited relative RUNFILES_DIR (no sibling .runfiles*).
+hook_rel_dir_out=$(
+  hook_in_test_runfiles="$PWD/hook_env.sh"
+  cd "$(dirname "$test_runfiles_dir")"
+  env \
+    -u TEST_SRCDIR \
+    -u RUNFILES_MANIFEST_FILE \
+    -u RUNFILES_MANIFEST_ONLY \
+    -u JAVA_RUNFILES \
+    -u PYTHON_RUNFILES \
+    -u RUNFILES \
+    RUNFILES_DIR="$(basename "$test_runfiles_dir")" \
+    PATH="/bin:/usr/bin" \
+    BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+    "$hook_in_test_runfiles" 2>&1
+) || {
+  echo "Inherited relative RUNFILES_DIR hook_env.sh invocation failed:"
+  echo "$hook_rel_dir_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_rel_dir_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_rel_dir_out"
+
+# Branch 4: inherited relative RUNFILES_MANIFEST_FILE (no sibling .runfiles*, RUNFILES_DIR unset).
+hook_rel_manifest_out=$(
+  hook_in_test_runfiles="$PWD/hook_env.sh"
+  cd "$(dirname "$hook_manifest_file")"
+  env \
+    -u TEST_SRCDIR \
+    -u RUNFILES_DIR \
+    -u RUNFILES_MANIFEST_ONLY \
+    -u JAVA_RUNFILES \
+    -u PYTHON_RUNFILES \
+    -u RUNFILES \
+    RUNFILES_MANIFEST_FILE="$(basename "$hook_manifest_file")" \
+    PATH="/bin:/usr/bin" \
+    BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+    "$hook_in_test_runfiles" 2>&1
+) || {
+  echo "Inherited relative RUNFILES_MANIFEST_FILE hook_env.sh invocation failed:"
+  echo "$hook_rel_manifest_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_rel_manifest_out"
+assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_rel_manifest_out"
+
+# Missing runfiles error branch: no sibling .runfiles* and no inherited runfiles env.
+set +e
+hook_no_runfiles_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./hook_env.sh 2>&1)
+hook_no_runfiles_rc=$?
+set -e
+if [[ "$hook_no_runfiles_rc" -eq 0 ]]; then
+  echo "Expected hook_env.sh without any runfiles to fail, but it succeeded:"
+  echo "$hook_no_runfiles_out"
+  exit 1
+fi
+assert_contains "ERROR: could not locate runfiles for status_hook of //:hook_env." "$hook_no_runfiles_out"
+
+# Direct invocation through a symlinked directory with cleared runfiles env.
+ln -s "$build_workspace_directory/bazel-out/bazel_env-opt/bin" "$hook_ws/linked_bin"
+hook_symlink_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$hook_ws/linked_bin/hook_env.sh" 2>&1) || {
+  echo "Symlinked hook_env.sh invocation failed:"
+  echo "$hook_symlink_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$hook_symlink_out"
+
+# Non-root package bazel_env with status_hook.
+nested_hook_out=$(PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./nested/nested_hook_env.sh 2>&1) || {
+  echo "nested_hook_env status failed:"
+  echo "$nested_hook_out"
+  exit 1
+}
+assert_contains "hook_data=root_hook_payload_ok" "$nested_hook_out"
+assert_contains "hook_name=nested_hook_env" "$nested_hook_out"
+assert_contains "hook_label=//nested:nested_hook_env" "$nested_hook_out"
+assert_contains "hook_dir=$hook_space_ws/nested/.nested_hook_env" "$nested_hook_out"
+assert_contains "hook_symlink_path=nested/.nested_hook_env" "$nested_hook_out"
+assert_contains "hook_pwd=$hook_space_ws/nested" "$nested_hook_out"
+
+# Python py_binary status_hook using @rules_python//python/runfiles (requires a runfiles tree on Unix).
+py_hook_out=$(PATH="/bin:/usr/bin:$(dirname "$(which python3)")" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./py_hook_env.sh 2>&1) || {
+  echo "py_hook_env status failed:"
+  echo "$py_hook_out"
+  exit 1
+}
+assert_contains "py_hook_data=root_hook_payload_ok" "$py_hook_out"
+assert_contains "py_hook_name=py_hook_env" "$py_hook_out"
+assert_contains "py_hook_label=//:py_hook_env" "$py_hook_out"
+assert_contains "py_hook_dir=$hook_space_ws/.py_hook_env" "$py_hook_out"
+
+# External Bzlmod module status_hook resolving its own apparent repo name via _repo_mapping,
+# tested both through a runfiles directory tree and via direct manifest-only invocation.
+ext_hook_tree_out=$(PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  ./ext_hook_env.sh 2>&1) || {
+  echo "ext_hook_env runfiles-tree status failed:"
+  echo "$ext_hook_tree_out"
+  exit 1
+}
+assert_contains "ext_hook_data=external_hook_payload_ok" "$ext_hook_tree_out"
+assert_contains "ext_hook_name=ext_hook_env" "$ext_hook_tree_out"
+assert_contains "ext_hook_label=//:ext_hook_env" "$ext_hook_tree_out"
+assert_contains "ext_hook_dir=$hook_space_ws/.ext_hook_env" "$ext_hook_tree_out"
+
+ext_hook_script="$build_workspace_directory/bazel-out/bazel_env-opt/bin/ext_hook_env.sh"
+ext_hook_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u RUNFILES_MANIFEST_FILE \
+  -u RUNFILES_MANIFEST_ONLY \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$ext_hook_script" 2>&1) || {
+  echo "ext_hook_env direct status failed:"
+  echo "$ext_hook_out"
+  exit 1
+}
+assert_contains "ext_hook_data=external_hook_payload_ok" "$ext_hook_out"
+
+ext_hook_manifest="${ext_hook_script}.runfiles_manifest"
+if [[ ! -f "$ext_hook_manifest" ]]; then
+  ext_hook_manifest="${ext_hook_script}.runfiles/MANIFEST"
+fi
+ext_hook_manifest_out=$(env \
+  -u TEST_SRCDIR \
+  -u RUNFILES_DIR \
+  -u JAVA_RUNFILES \
+  -u PYTHON_RUNFILES \
+  -u RUNFILES \
+  RUNFILES_MANIFEST_ONLY=1 \
+  RUNFILES_MANIFEST_FILE="$ext_hook_manifest" \
+  PATH="/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$hook_space_ws" \
+  "$ext_hook_script" 2>&1) || {
+  echo "ext_hook_env manifest-only status failed:"
+  echo "$ext_hook_manifest_out"
+  exit 1
+}
+assert_contains "ext_hook_data=external_hook_payload_ok" "$ext_hook_manifest_out"

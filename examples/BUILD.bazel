@@ -114,10 +114,14 @@ sh_test(
         "MODULE.bazel",
         # Enforces that the bazel_env has been built.
         ":bazel_env",
+        ":ext_hook_env",
+        ":hook_env",
+        ":py_hook_env",
         # Replaces "bazel" in the test script.
         "fake_bazel.sh",
         # Used to test the setup instructions of a non-root-package target.
         "//nested:nested_env",
+        "//nested:nested_hook_env",
     ],
     env = {
         # The go command shows a warning if HOME is unset.
@@ -136,6 +140,53 @@ sh_test(
 
 bazel_env(
     name = "empty_env",
+)
+
+sh_binary(
+    name = "status_hook_sh",
+    srcs = ["status_hook.sh"],
+    args = [
+        "--hook-arg",
+        "$(rlocationpath :status_hook_data.txt)",
+    ],
+    data = ["status_hook_data.txt"],
+    env = {"HOOK_CUSTOM_ENV": "from_hook_env"},
+    tags = ["manual"],
+    visibility = ["//nested:__pkg__"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
+)
+
+py_binary(
+    name = "status_hook_py",
+    srcs = ["status_hook.py"],
+    data = ["status_hook_data.txt"],
+    main = "status_hook.py",
+    tags = ["manual"],
+    deps = ["@rules_python//python/runfiles"],
+)
+
+bazel_env(
+    name = "hook_env",
+    status_hook = ":status_hook_sh",
+    tools = {
+        "echo_tool": ":echo_tool_bin",
+    },
+)
+
+bazel_env(
+    name = "py_hook_env",
+    status_hook = ":status_hook_py",
+    tools = {
+        "echo_tool": ":echo_tool_bin",
+    },
+)
+
+bazel_env(
+    name = "ext_hook_env",
+    status_hook = "@external_status_hook//:hook",
+    tools = {
+        "echo_tool": ":echo_tool_bin",
+    },
 )
 
 platform(

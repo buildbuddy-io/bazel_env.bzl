@@ -1,0 +1,6 @@
+module(
+    name = "external_status_hook",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "rules_shell", version = "0.6.1")

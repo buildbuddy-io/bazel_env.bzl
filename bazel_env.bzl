@@ -582,6 +582,26 @@ def _bazel_env_rule_impl(ctx):
     # workspace-root .envrc file and in displayed paths.
     symlink_path = symlink_name if not ctx.label.package else ctx.label.package + "/" + symlink_name
 
+    has_status_hook = bool(ctx.attr.status_hook)
+    status_hook_rlocation_path = ""
+    status_hook_env = {}
+    status_hook_args = []
+    runfiles = None
+    if has_status_hook:
+        # There is only ever a single target; the attribute is a list because of the transition.
+        hook_target = ctx.attr.status_hook[0]
+        hook_exe = ctx.executable.status_hook
+        status_hook_rlocation_path = _rlocation_path(ctx, hook_exe)
+
+        runfiles = ctx.runfiles(files = [hook_exe] + ctx.files.status_hook)
+        runfiles = runfiles.merge(hook_target[DefaultInfo].default_runfiles)
+        runfiles = runfiles.merge(ctx.attr.runfiles_lib[DefaultInfo].default_runfiles)
+
+        if RunEnvironmentInfo in hook_target:
+            status_hook_env = hook_target[RunEnvironmentInfo].environment
+        if _BinaryArgsInfo in hook_target:
+            status_hook_args = hook_target[_BinaryArgsInfo].args
+
     ctx.actions.expand_template(
         template = ctx.file._status,
         output = status_script,
@@ -589,12 +609,23 @@ def _bazel_env_rule_impl(ctx):
         substitutions = {
             "{{package_path}}": ctx.label.package,
             "{{name}}": ctx.label.name,
+            "{{name_quoted}}": _shell_quote(ctx.label.name),
             "{{label}}": str(ctx.label).removeprefix("@@"),
+            "{{label_quoted}}": _shell_quote(str(ctx.label).removeprefix("@@")),
             "{{bin_dir}}": bin_dir.path,
             "{{unique_name_tool}}": ctx.attr.unique_marker_name,
+            "{{unique_name_tool_quoted}}": _shell_quote(ctx.attr.unique_marker_name),
             "{{has_tools}}": str(bool(tool_infos)),
             "{{symlink_name}}": symlink_name,
             "{{symlink_path}}": symlink_path,
+            "{{symlink_path_quoted}}": _shell_quote(symlink_path),
+            "{{has_status_hook}}": str(has_status_hook),
+            "{{status_hook_rlocation_path}}": _shell_quote(status_hook_rlocation_path),
+            "{{status_hook_env}}": "\n".join([
+                "export {}={}".format(k, _shell_quote(v))
+                for k, v in status_hook_env.items()
+            ]),
+            "{{status_hook_args}}": " ".join([_shell_quote(arg) for arg in status_hook_args]),
             "{{tools}}": "\n".join(
                 [
                     "  * {}:{} {}".format(tool_info.name, (tool_name_pad - len(tool_info.name)) * " ", tool_info.raw_tool)
@@ -611,10 +642,15 @@ def _bazel_env_rule_impl(ctx):
         },
     )
 
+    default_info_kwargs = {}
+    if runfiles != None:
+        default_info_kwargs["runfiles"] = runfiles
+
     return [
         DefaultInfo(
             executable = status_script,
             files = depset([implicit_out, bin_dir]),
+            **default_info_kwargs
         ),
     ]
 
@@ -631,6 +667,13 @@ _bazel_env_rule = rule(
         "toolchain_targets": attr.label_list(
             aspects = [_extract_toolchain_info],
         ),
+        "status_hook": attr.label(
+            allow_files = True,
+            aspects = [_extract_binary_args],
+            cfg = _flip_output_dir,
+            executable = True,
+        ),
+        "runfiles_lib": attr.label(),
         "_status": attr.label(
             allow_single_file = True,
             cfg = "target",
@@ -668,8 +711,8 @@ def _write_watch_files(name, tool_name, files):
     )
     return watch_file
 
-def bazel_env(*, name, tools = {}, toolchains = {}, watch_dirs = {}, watch_files = {}, **kwargs):
-    # type: (string, dict[string, string | Label], dict[string, string | Label]) -> None
+def bazel_env(*, name, tools = {}, toolchains = {}, watch_dirs = {}, watch_files = {}, status_hook = None, **kwargs):
+    # type: (string, dict[string, string | Label], dict[string, string | Label], dict[string, list[string]], dict[string, list[string]], string | Label | None) -> None
     """Makes Bazel-managed tools and toolchains available under stable paths.
 
     Build this target to make the given tools and toolchains available under stable,
@@ -737,6 +780,38 @@ def bazel_env(*, name, tools = {}, toolchains = {}, watch_dirs = {}, watch_files
             files (marked as "modified" or "new") before the rebuild begins.
 
             Prefer to use this over the `watch_dirs` attribute for better performance.
+
+        status_hook: An optional executable target to run during `bazel run <label>` (the `status`
+            subcommand) in place of the built-in `direnv` check and setup instructions.
+
+            The status script still creates and updates the package-scoped symlink and handles the
+            `print-path` and `update-symlink` subcommands without invoking the hook. During
+            `status`, the hook runs after the symlink has been updated, so it covers both initial
+            onboarding (before `direnv` or `.envrc` is configured) and regular status runs. If the
+            hook exits with a non-zero status, `status` exits with the same status before printing
+            the tool and toolchain lists; if it exits with 0, the tool and toolchain lists and the
+            shell rehash reminder are printed afterwards.
+
+            The hook runs in the target's package directory under `BUILD_WORKSPACE_DIRECTORY` with
+            its own `args`, `RunEnvironmentInfo` environment variables, and Bazel runfiles
+            discovery environment (`RUNFILES_DIR` or `RUNFILES_MANIFEST_FILE` /
+            `RUNFILES_MANIFEST_ONLY`, plus `JAVA_RUNFILES`, `PYTHON_RUNFILES`, and `RUNFILES`, with
+            Bzlmod repository mapping) configured. In addition, the following environment variables
+            are exported to the hook:
+
+            * `BAZEL_ENV_NAME`: the name of the `bazel_env` target.
+
+            * `BAZEL_ENV_LABEL`: the label of the `bazel_env` target (e.g. `//:bazel_env`).
+
+            * `BAZEL_ENV_DIR`: the absolute path to the package-scoped symlink containing `bin/`
+              and `toolchains/`.
+
+            * `BAZEL_ENV_SYMLINK_PATH`: the workspace-relative path of the symlink (e.g.
+              `.bazel_env` or `tools/.bazel_env`).
+
+            * `BAZEL_ENV_MARKER`: the name of the unique marker executable in `$BAZEL_ENV_DIR/bin`,
+              which can be checked via `type "$BAZEL_ENV_MARKER"` to test whether the bin directory
+              is on `PATH`.
 
         **kwargs: Additional arguments to pass to the main `bazel_env` target. It is usually not
             necessary to provide any and the target should have private visibility.
@@ -860,5 +935,7 @@ def bazel_env(*, name, tools = {}, toolchains = {}, watch_dirs = {}, watch_files
         unique_marker_name = unique_suffix,
         tool_targets = tool_targets,
         toolchain_targets = toolchain_targets,
+        status_hook = status_hook,
+        runfiles_lib = Label("@bazel_tools//tools/bash/runfiles") if status_hook != None else None,
         **kwargs
     )

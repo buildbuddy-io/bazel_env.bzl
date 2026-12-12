@@ -10,6 +10,15 @@ bazel_env(
     visibility = ["//:__pkg__"],
 )
 
+bazel_env(
+    name = "nested_hook_env",
+    status_hook = "//:status_hook_sh",
+    tools = {
+        "hello": ":hello",
+    },
+    visibility = ["//:__pkg__"],
+)
+
 sh_binary(
     name = "hello",
     srcs = ["hello.sh"],

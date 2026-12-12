@@ -165,6 +165,22 @@ ${toolchain_type_toolchains}
 
 diff <(expected_output "$BAZEL_REPO_NAME_SEPARATOR" "$TOOLCHAIN_TYPES_SUPPORTED") <(echo "$status_out") || exit 1
 
+# The shell should also be detected without a working ps, e.g. in minimal containers. The fallback
+# relies on procfs, which is only available on Linux.
+if [[ "$(uname)" == Linux ]]; then
+  printf '#!/bin/sh\nexit 127\n' > "$tmpdir/ps"
+  chmod +x "$tmpdir/ps"
+  status_out=$(PATH="$tmpdir:$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/bin:/bin:/usr/bin" \
+  BUILD_WORKSPACE_DIRECTORY="$build_workspace_directory" \
+    ./bazel_env.sh) || {
+      echo "Status script without ps failed with output:"
+      echo "$status_out"
+      exit 1
+    }
+  rm "$tmpdir/ps"
+  diff <(expected_output "$BAZEL_REPO_NAME_SEPARATOR" "$TOOLCHAIN_TYPES_SUPPORTED") <(echo "$status_out") || exit 1
+fi
+
 #### Non-root package instructions ####
 
 # The setup instructions anchor at the workspace-root .envrc file and prefix

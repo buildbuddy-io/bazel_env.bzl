@@ -145,13 +145,32 @@ Toolchains available at stable relative paths:
 EOF
 fi
 
+# Fall back to procfs if ps isn't available (e.g. in minimal Linux containers) or doesn't support
+# the required options (e.g. BusyBox).
+function process_name() {
+  local name
+  if name=$(ps -p "$1" -o comm= 2>/dev/null); then
+    echo "$name" | tr -d ' '
+  else
+    cat "/proc/$1/comm" 2>/dev/null
+  fi
+}
+
+function parent_pid() {
+  local ppid
+  if ppid=$(ps -o ppid= -p "$1" 2>/dev/null); then
+    echo "$ppid" | tr -d ' '
+  else
+    sed -n 's/^PPid:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null
+  fi
+}
+
 set +e
 # $$ is bash's PID, $PPID is whatever called bazel
 # this might be bazelisk or the user's interactive shell
-parent_name=$(ps -p $PPID -o comm= | tr -d ' ')
+parent_name=$(process_name $PPID)
 if [[ "$parent_name" == *bazel* ]]; then
-  great_parent_pid=$(ps -o ppid= -p $PPID | tr -d ' ')
-  parent_name=$(ps -p "$great_parent_pid" -o comm= | tr -d ' ')
+  parent_name=$(process_name "$(parent_pid $PPID)")
 fi
 set -e
 if [[ "$parent_name" == *zsh* ]]; then

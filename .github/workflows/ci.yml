@@ -39,6 +39,12 @@ jobs:
       matrix:
         bazel: [7.*, 8.*, 9.*, last_green]
         os: [ubuntu-latest, macos-latest]
+        include:
+          # Bazel@HEAD's bazel_tools can require versions of modules (e.g.
+          # rules_java 10+) that are incompatible with the oldest supported
+          # Bazel version, so the examples can't always match them exactly.
+          - bazel: last_green
+            flags: --check_direct_dependencies=warning
     env:
       BAZELISK_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -50,7 +56,7 @@ jobs:
           USE_BAZEL_VERSION: ${{ matrix.bazel }}
         working-directory: ./examples
         # Build first because the tests rely on convenience symlinks.
-        run: bazelisk build //... && bazelisk test //...
+        run: bazelisk build ${{ matrix.flags }} //... && bazelisk test ${{ matrix.flags }} //...
 
       - name: Sanitize Bazel version
         if: always()

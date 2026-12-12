@@ -157,8 +157,7 @@ _ToolInfo = provider(fields = ["name", "raw_tool"])
 _ToolchainInfo = provider(fields = ["env", "files", "label", "variables"])
 _ToolchainFilesInfo = provider(fields = ["files"])
 _BinaryArgsInfo = provider(fields = ["args"])
-_IsToolchainTypeInfo = provider(fields = [])
-_IsToolchainType = _IsToolchainTypeInfo()
+_IsToolchainTypeInfo = provider(fields = ["value"])
 _BAZEL_ENV_GENRULE_TAG = "bazel_env.bzl_genrule_tag"
 
 # Requires 9.0.0-pre.20250311.1 or higher to be able to extract the resolved toolchain target out of
@@ -168,17 +167,25 @@ _TOOLCHAIN_TYPES_SUPPORTED = bazel_features.rules.aspect_propagation_context
 
 def _is_toolchain_type_aspect_impl(_target, ctx):
     # type: (Target, ctx) -> list[Provider]
-    if ctx.rule.kind != "toolchain_type":
-        return []
-    if not _TOOLCHAIN_TYPES_SUPPORTED:
+    is_toolchain_type = ctx.rule.kind == "toolchain_type"
+    if is_toolchain_type and not _TOOLCHAIN_TYPES_SUPPORTED:
         fail("toolchain_type targets in bazel_env's toolchains attribute are not supported with this version of Bazel, please upgrade to 9.0.0-pre.20250311.1 or higher")
-    return [_IsToolchainType]
+    return [_IsToolchainTypeInfo(value = is_toolchain_type)]
 
 _is_toolchain_type_aspect = aspect(_is_toolchain_type_aspect_impl)
 
 def _is_toolchain_type_flag_impl(ctx):
     # type: (ctx) -> FeatureFlagInfo
-    return [config_common.FeatureFlagInfo(value = str(_IsToolchainTypeInfo in ctx.attr.target))]
+    if _IsToolchainTypeInfo in ctx.attr.target:
+        is_toolchain_type = ctx.attr.target[_IsToolchainTypeInfo].value
+    else:
+        # Aspects don't apply to targets analyzed without a configuration, which includes
+        # toolchain_type targets as of https://github.com/bazelbuild/bazel/pull/32216. Since
+        # ToolchainTypeInfo isn't exposed to Starlark, assume that such a target is a toolchain
+        # type: the only other rules analyzed without a configuration are constraint_setting and
+        # constraint_value, which aren't valid toolchains either way.
+        is_toolchain_type = True
+    return [config_common.FeatureFlagInfo(value = str(is_toolchain_type))]
 
 _is_toolchain_type_flag = rule(
     implementation = _is_toolchain_type_flag_impl,

@@ -228,8 +228,15 @@ case "$(arch)" in
   *) goarch="$(arch)";;
 esac
 assert_cmd_output "go version" "go version go1.21.13 $(uname|tr '[:upper:]' '[:lower:]')/$goarch"
-assert_cmd_output "jar --version" "jar 17.0.20"
-assert_cmd_output "java --version" "openjdk 17.0.20 2026-07-21 LTS"
+# The exact remote JDK version depends on the resolved version of rules_java, which differs between
+# Bazel versions (Bazel@HEAD requires rules_java 10+, which doesn't support Bazel 7). Expect the
+# version of the JDK provided by the toolchain, which is verified to be a JDK 17 below.
+jdk_toolchain_java="$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/jdk/bin/java"
+jdk_version_line="$("$jdk_toolchain_java" --version)"
+jdk_version_line="${jdk_version_line%%$'\n'*}"
+jdk_version="$(echo "$jdk_version_line" | cut -d' ' -f2)"
+assert_cmd_output "jar --version" "jar $jdk_version"
+assert_cmd_output "java --version" "$jdk_version_line"
 assert_cmd_output "jq --version" "jq-1.7"
 assert_cmd_output "node --version" "v16.18.1"
 assert_cmd_output "pnpm --version" "8.6.7"
@@ -274,7 +281,7 @@ assert_cmd_output "loc_tool" "found: *location_test_data*"
 if [ "$TOOLCHAIN_TYPES_SUPPORTED" = true ]; then
   assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/go/bin/go version" "go version go1.21.13 $(uname|tr '[:upper:]' '[:lower:]')/$goarch"
 fi
-assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/jdk/bin/java --version" "openjdk 17.0.20 2026-07-21 LTS"
+assert_cmd_output "$jdk_toolchain_java --version" "openjdk 17.0.* LTS"
 assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/python/bin/python3 --version" "Python 3.11.8"
 assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/rust/bin/cargo --version" "cargo 1.80.0 (376290515 2024-07-16)"
 assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/rust/bin/rustc --version" "rustc 1.80.0 (051478957 2024-07-21)"

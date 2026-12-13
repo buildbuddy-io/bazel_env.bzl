@@ -58,6 +58,12 @@ jobs:
         # Build first because the tests rely on convenience symlinks.
         run: bazelisk build ${{ matrix.flags }} //... && bazelisk test ${{ matrix.flags }} //...
 
+      - name: Test status_hook with bazel run
+        env:
+          USE_BAZEL_VERSION: ${{ matrix.bazel }}
+        working-directory: ./examples
+        run: ./status_hook_run_test.sh ${{ matrix.flags }}
+
       - name: Sanitize Bazel version
         if: always()
         id: bazel-version

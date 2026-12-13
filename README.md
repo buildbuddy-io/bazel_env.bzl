@@ -120,6 +120,23 @@ For GitHub Actions, this can be done as follows:
 $ bazel run //:bazel_env print-path >> $GITHUB_PATH
 ```
 
+### Customizing `bazel run` with `status_hook`
+
+If your project needs custom onboarding or environment checks (for example, writing a custom `.envrc`, verifying credentials, or replacing the built-in `direnv` instructions), pass an executable target to `status_hook`:
+
+```starlark
+bazel_env(
+    name = "bazel_env",
+    status_hook = "//tools:onboarding",
+    tools = {
+        ...
+    },
+)
+```
+
+`bazel_env` still maintains the `.bazel_env` symlink and handles `print-path` and `update-symlink` without running the hook.
+During `bazel run //:bazel_env` (`status`), the hook runs after the symlink is updated in place of the built-in `direnv` check, with standard Bazel runfiles discovery configured and `BAZEL_ENV_NAME`, `BAZEL_ENV_LABEL`, `BAZEL_ENV_DIR`, `BAZEL_ENV_SYMLINK_PATH`, and `BAZEL_ENV_MARKER` exported in its environment.
+
 ### Fetching external tools
 
 [`rules_multitool`](https://github.com/theoremlp/rules_multitool) makes it easy to fetch tool binaries that match the host machine's architecture and OS and conveniently integrates with your `bazel_env` targets.

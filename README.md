@@ -120,6 +120,22 @@ For GitHub Actions, this can be done as follows:
 $ bazel run //:bazel_env print-path >> $GITHUB_PATH
 ```
 
+### Using tools when the main project cannot load
+
+A merge conflict in the root `MODULE.bazel` can prevent CI from building the tools needed to check the project.
+Define those tools in a [standalone module](examples/local_module/) so a fresh checkout can build them independently.
+From `examples/`, run these commands before the main build:
+
+```bash
+tools_bin=$(cd local_module && bazel run //:bazel_env -- print-path)
+export PATH="$tools_bin:$PATH"
+buildifier --version
+```
+
+The [main project](examples/MODULE.bazel) imports the module with `local_path_override`.
+When the main project loads, `bazel run @local_module//:bazel_env -- update-symlink` points the same `local_module/.bazel_env/bin` path at its build.
+Automatic rebuilds use the workspace that last set up the environment.
+
 ### Fetching external tools
 
 [`rules_multitool`](https://github.com/theoremlp/rules_multitool) makes it easy to fetch tool binaries that match the host machine's architecture and OS and conveniently integrates with your `bazel_env` targets.

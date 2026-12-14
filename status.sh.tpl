@@ -28,9 +28,21 @@ fi
 TOOLS_BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/{{name}}/bin" && pwd -P)"
 BAZEL_ENV_ROOT="$(dirname "$TOOLS_BIN_DIR")"
 
-cd "$BUILD_WORKSPACE_DIRECTORY/{{package_path}}"
-
 SYMLINK_NAME="{{symlink_name}}"
+if [[ -z "{{repo_name}}" ]]; then
+  cd "$BUILD_WORKSPACE_DIRECTORY/{{package_path}}"
+  SYMLINK_PATH="{{symlink_path}}"
+else
+  # Cached downloads can also be symlinks, but lack a per-output-base marker.
+  external="${TOOLS_BIN_DIR%/execroot/*}/external"
+  if [[ ! -L "$external/{{repo_name}}" || ! -f "$external/@{{repo_name}}.marker" ]]; then
+    echo "Error: {{label}} requires a local repository to create $SYMLINK_NAME." >&2
+    exit 1
+  fi
+  cd -P "$external/{{repo_name}}/{{package_path}}"
+  workspace_dir="$(cd "$BUILD_WORKSPACE_DIRECTORY" && pwd -P)"
+  SYMLINK_PATH="${PWD#"$workspace_dir"/}/$SYMLINK_NAME"
+fi
 
 # Only touch the symlink when its target is out of date so that repeated runs
 # do not update its timestamp. Retry to tolerate concurrent runs.
@@ -76,7 +88,9 @@ else
 fi
 
 if type {{unique_name_tool}} >/dev/null 2>/dev/null; then
-    echo "✅ direnv added ./{{symlink_path}}/bin to PATH"
+    display_path="$SYMLINK_PATH"
+    [[ "$display_path" == /* ]] || display_path="./$display_path"
+    echo "✅ direnv added $display_path/bin to PATH"
 else
     echo "❌ {{name}}'s bin directory is not in PATH. Please follow these steps:"
 
@@ -88,22 +102,26 @@ else
       step_num=$((step_num + 1))
     fi
 
-    # The .envrc file lives in the workspace root so that direnv activates the
-    # environment in the entire workspace; the paths in it are relative to the
-    # workspace root and thus include the package path.
-    if ! grep -qE '[[:<:]]bazel_env[[:>:]]' "$BUILD_WORKSPACE_DIRECTORY/.envrc" 2>/dev/null; then
+    envrc_bin_path=$(printf '%q' "$SYMLINK_PATH/bin")
+    if ! grep -Fxq -- "PATH_add $envrc_bin_path" "$BUILD_WORKSPACE_DIRECTORY/.envrc" 2>/dev/null; then
       echo ""
       if [[ -f "$BUILD_WORKSPACE_DIRECTORY/.envrc" ]]; then
         echo "$step_num. Add the following content to your existing .envrc file:"
       else
         echo "$step_num. Create a .envrc file next to your MODULE.bazel file with this content:"
       fi
-      cat << 'EOF'
+      message="ERROR[bazel_env.bzl]: Run 'bazel run {{label}}' to regenerate $SYMLINK_PATH/bin"
+      if [[ "$envrc_bin_path" == "$SYMLINK_PATH/bin" ]]; then
+        envrc_error="\"$message\""
+      else
+        envrc_error=$(printf '%q' "$message")
+      fi
+      cat << EOF
 
-watch_file {{symlink_path}}/bin
-PATH_add {{symlink_path}}/bin
-if [[ ! -d {{symlink_path}}/bin ]]; then
-  log_error "ERROR[bazel_env.bzl]: Run 'bazel run {{label}}' to regenerate {{symlink_path}}/bin"
+watch_file $envrc_bin_path
+PATH_add $envrc_bin_path
+if [[ ! -d $envrc_bin_path ]]; then
+  log_error $envrc_error
 fi
 EOF
       step_num=$((step_num + 1))
@@ -138,11 +156,13 @@ fi
 fi
 
 if [[ {{has_toolchains}} == True ]]; then
-cat << 'EOF'
-Toolchains available at stable relative paths:
+toolchains=$(cat << 'EOF'
 {{toolchains}}
-
 EOF
+)
+echo "Toolchains available at stable relative paths:"
+echo "${toolchains//"{{symlink_path}}/"/"$SYMLINK_PATH/"}"
+echo ""
 fi
 
 # Fall back to procfs if ps isn't available (e.g. in minimal Linux containers) or doesn't support

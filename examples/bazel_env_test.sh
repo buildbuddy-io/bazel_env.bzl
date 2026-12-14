@@ -205,6 +205,66 @@ if [[ ! -L "$nested_ws/nested/.nested_env" ]]; then
   exit 1
 fi
 
+#### Local module ####
+
+repo="local_module${BAZEL_REPO_NAME_SEPARATOR}"
+local_status="$(cd "../$repo" && pwd -P)/bazel_env.sh"
+module_env="$build_workspace_directory/local_module/.bazel_env"
+rm -f "$module_env"
+if local_out=$(BUILD_WORKSPACE_DIRECTORY="$build_workspace_directory" PATH="$tmpdir:/bin:/usr/bin" "$local_status" 2>&1); then
+  echo "Expected setup instructions for the local module"
+  exit 1
+fi
+assert_contains "watch_file local_module/.bazel_env/bin" "$local_out"
+assert_contains "PATH_add local_module/.bazel_env/bin" "$local_out"
+assert_contains "Run 'bazel run @@$repo//:bazel_env'" "$local_out"
+[[ -L "$module_env" && "$build_workspace_directory/.bazel_env" -ef "$expected_target" ]]
+
+# Invoking a dependency's tool from elsewhere must still rebuild in the consuming workspace.
+rm -f "$build_workspace_directory/bazel_env.lock"
+for invocation in 1 2; do
+  local_out=$(cd "$tmpdir" && env -u TEST_SRCDIR -u RUNFILES_DIR -u RUNFILES_MANIFEST_FILE \
+    BAZEL="$build_workspace_directory/fake_bazel.sh" \
+    FAKE_BAZEL_EXPECTED_LABEL="@@$repo//:bazel_env" \
+    FAKE_BAZEL_EXPECTED_WORKSPACE="$build_workspace_directory" \
+    FAKE_BAZEL_RUN_SCRIPT="$local_status" \
+    FAKE_BAZEL_MARKER_FILE="$tmpdir/local_rebuilds" \
+    "$module_env/bin/buildifier" --version)
+  assert_contains "buildifier version:" "$local_out"
+done
+[[ "$(cat "$tmpdir/local_rebuilds")" == 1 ]]
+
+# Simulate a checkout outside the workspace with shell metacharacters in its path.
+(
+  base="$tmpdir/output base"
+  checkout="$(cd "$tmpdir" && pwd -P)/local module \$review"
+  bin="$base/execroot/_main/bazel-out/config/bin"
+  mkdir -p "$checkout" "$base/external" "$bin/bazel_env/bin"
+  ln -s "$checkout" "$base/external/$repo"
+  cp "$local_status" "$bin/bazel_env.sh"
+  export BUILD_WORKSPACE_DIRECTORY="$nested_ws" PATH="$tmpdir:/bin:/usr/bin"
+  if bash "$bin/bazel_env.sh" update-symlink 2>/dev/null; then
+    echo "Expected refusal to write into a cached repository"
+    exit 1
+  fi
+  [[ ! -L "$checkout/.bazel_env" ]]
+  touch "$base/external/@$repo.marker"
+  if instructions=$(bash "$bin/bazel_env.sh"); then
+    echo "Expected setup instructions for the external checkout"
+    exit 1
+  fi
+  sed -n '/^watch_file /,/^fi$/p' <<< "$instructions" > "$base/envrc"
+  function watch_file() { [[ $# == 1 ]]; watched="$1"; }
+  function PATH_add() { [[ $# == 1 ]]; added="$1"; }
+  function log_error() { [[ $# == 1 ]]; error="$1"; }
+  error=""
+  source "$base/envrc"
+  [[ "$watched" == "$checkout/.bazel_env/bin" && "$added" == "$watched" && -z "$error" ]]
+  rm "$checkout/.bazel_env"
+  source "$base/envrc"
+  [[ "$error" == "ERROR[bazel_env.bzl]: Run 'bazel run @@$repo//:bazel_env' to regenerate $watched" ]]
+)
+
 #### .envrc consistency ####
 
 # The checked-in .envrc file matches the snippet the status script emits for

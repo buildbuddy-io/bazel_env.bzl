@@ -294,6 +294,10 @@ def _shell_quote(s):
 
 _CHMOD_TOOLCHAIN_TYPE = Label("@rules_coreutils//coreutils/toolchain/chmod:type")
 
+def _run_label(label):
+    # Preserve canonical repository names for 'bazel run' from the consuming workspace.
+    return str(label) if label.repo_name else str(label).removeprefix("@@")
+
 def _tool_impl(ctx):
     # type: (ctx) -> list[Provider]
     name = ctx.label.name.rpartition("/")[-1]
@@ -362,7 +366,8 @@ def _tool_impl(ctx):
         is_executable = True,
         substitutions = {
             "{{all_tools_path}}": all_tools_path,
-            "{{bazel_env_label}}": str(ctx.label).removeprefix("@@").removesuffix("/tools/" + name),
+            "{{repo_name}}": ctx.label.repo_name,
+            "{{bazel_env_label}}": _run_label(ctx.label).removesuffix("/tools/" + name),
             "{{symlink_suffix}}": symlink_suffix,
             "{{rlocation_path}}": rlocation_path,
             "{{sha256sum_rlocation_path}}": _rlocation_path(ctx, sha256sum.executable),
@@ -442,19 +447,10 @@ def _toolchain_impl(ctx):
         )
     single_repo = repos.keys()[0]
 
-    # bazel_env/toolchains/jdk --> 2 segments as symlink resolution is relative to the parent of jdk
-    up_to_output_base_segments = ctx.label.name.count("/")
-
-    # pkg/foo --> 2 segments, pkg --> 1 segment, but the root package should be counted as 0 segments
-    up_to_output_base_segments += ctx.label.package.count("/") + 1 if ctx.label.package else 0
-
-    # bazel-out/k8-fastbuild/bin --> 3 segments
-    up_to_output_base_segments += ctx.bin_dir.path.count("/") + 1
-
-    # execroot/<workspace_name> --> 2 segments
-    up_to_output_base_segments += 2
-
     out = ctx.actions.declare_symlink(ctx.label.name)
+
+    # Count the output's parent directories (including external/<repo>), plus execroot/<workspace>.
+    up_to_output_base_segments = out.path.count("/") + 2
     ctx.actions.symlink(output = out, target_path = up_to_output_base_segments * "../" + single_repo)
 
     return [
@@ -588,8 +584,9 @@ def _bazel_env_rule_impl(ctx):
         is_executable = True,
         substitutions = {
             "{{package_path}}": ctx.label.package,
+            "{{repo_name}}": ctx.label.repo_name,
             "{{name}}": ctx.label.name,
-            "{{label}}": str(ctx.label).removeprefix("@@"),
+            "{{label}}": _run_label(ctx.label),
             "{{bin_dir}}": bin_dir.path,
             "{{unique_name_tool}}": ctx.attr.unique_marker_name,
             "{{has_tools}}": str(bool(tool_infos)),

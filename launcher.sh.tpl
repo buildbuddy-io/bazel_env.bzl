@@ -62,8 +62,22 @@ esac
 own_dir="$(dirname "$own_path")"
 own_name="$(basename "$own_path")"
 
-workspace_path="$(_bazel__get_workspace_path)"
-source_workspace_path="$(_bazel__get_source_workspace_path "$own_path")"
+if [[ -z "{{repo_name}}" ]]; then
+  workspace_path="$(_bazel__get_workspace_path)"
+  source_workspace_path="$(_bazel__get_source_workspace_path "$own_path")"
+else
+  # The symlink belongs to the dependency. Rebuild in the workspace that built this launcher.
+  physical_dir="$(cd "$own_dir" && pwd -P)"
+  execroot="${physical_dir%/bazel-out/*}"
+  workspace_path=""
+  for file in MODULE.bazel REPO.bazel WORKSPACE.bazel WORKSPACE; do
+    if workspace_file=$(readlink "$execroot/$file" 2>/dev/null); then
+      workspace_path="$(dirname "$workspace_file")"
+      break
+    fi
+  done
+  source_workspace_path="${workspace_path:?Cannot locate the consuming workspace for {{bazel_env_label}}}"
+fi
 files_to_watch=()
 
 # Use source_workspace_path for watch_dirs to ensure we watch the correct

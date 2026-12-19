@@ -2,8 +2,13 @@
 
 set -euo pipefail
 
-if [[ "$*" != "run //:bazel_env -- update-symlink" ]]; then
-  echo "Expected arguments to be 'run //:bazel_env -- update-symlink', got '$*'" >&2
+expected_label="${FAKE_BAZEL_EXPECTED_LABEL:-//:bazel_env}"
+if [[ "$*" != "run $expected_label -- update-symlink" ]]; then
+  echo "Expected arguments to be 'run $expected_label -- update-symlink', got '$*'" >&2
+  exit 1
+fi
+if [[ -n "${FAKE_BAZEL_EXPECTED_WORKSPACE:-}" && "$PWD" != "$FAKE_BAZEL_EXPECTED_WORKSPACE" ]]; then
+  echo "Expected workspace '$FAKE_BAZEL_EXPECTED_WORKSPACE', got '$PWD'" >&2
   exit 1
 fi
 

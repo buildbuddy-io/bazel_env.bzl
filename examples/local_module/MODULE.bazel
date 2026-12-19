@@ -1,0 +1,9 @@
+module(name = "local_module")
+
+bazel_dep(name = "bazel_env.bzl")
+bazel_dep(name = "buildifier_prebuilt", version = "7.3.1")
+
+local_path_override(
+    module_name = "bazel_env.bzl",
+    path = "../..",
+)

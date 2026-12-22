@@ -6,6 +6,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 workspace_dir="$(pwd -P)"
 flags=("$@")
 
+# Bazel 7 still creates the run target's runfiles tree under --noenable_runfiles.
+bazel_major="$(bazelisk version 2>/dev/null | sed -nE 's/^Build label: ([0-9]+)\..*/\1/p')"
+
+assert_no_runfiles_tree() {
+  if [[ -n "$bazel_major" && "$bazel_major" -lt 8 ]]; then
+    return
+  fi
+  if [[ -e "$1" ]]; then
+    echo "Expected no runfiles tree under --noenable_runfiles, found $1"
+    exit 1
+  fi
+}
+
 assert_contains() {
   echo "$2" | grep -sqF -- "$1" || {
     echo "Expected to find '$1' in:"
@@ -24,7 +37,7 @@ assert_contains "Tools available in PATH:" "$py_out"
 
 # Root and external-module shell hooks under real --noenable_runfiles.
 hook_out="$(bazelisk run ${flags[@]+"${flags[@]}"} --noenable_runfiles //:hook_env)"
-test ! -e bazel-out/bazel_env-opt/bin/hook_env.sh.runfiles/bazel_tools/tools/bash/runfiles/runfiles.bash
+assert_no_runfiles_tree bazel-out/bazel_env-opt/bin/hook_env.sh.runfiles/bazel_tools/tools/bash/runfiles/runfiles.bash
 assert_contains "hook_data=root_hook_payload_ok" "$hook_out"
 assert_contains "hook_arg_data=root_hook_payload_ok" "$hook_out"
 assert_contains "hook_name=hook_env" "$hook_out"
@@ -46,7 +59,7 @@ if echo "$fail_out" | grep -qF "Tools available in PATH:"; then
 fi
 
 ext_out="$(bazelisk run ${flags[@]+"${flags[@]}"} --noenable_runfiles //:ext_hook_env)"
-test ! -e bazel-out/bazel_env-opt/bin/ext_hook_env.sh.runfiles/bazel_tools/tools/bash/runfiles/runfiles.bash
+assert_no_runfiles_tree bazel-out/bazel_env-opt/bin/ext_hook_env.sh.runfiles/bazel_tools/tools/bash/runfiles/runfiles.bash
 assert_contains "ext_hook_data=external_hook_payload_ok" "$ext_out"
 assert_contains "ext_hook_name=ext_hook_env" "$ext_out"
 assert_contains "ext_hook_label=//:ext_hook_env" "$ext_out"

@@ -61,13 +61,9 @@ REM Determine bin_path based on rlocation_path
 call :rlocation {{rlocation_path}} bin_path
 set bin_path=%bin_path:/=\%
 
-REM Use PowerShell one-liner to resolve symlink
-for /f "usebackq delims=" %%A in (`pwsh -NoProfile -Command "($info = Get-Item '%bin_path%' -Force) ; if ($info.LinkType -eq 'SymbolicLink' -or $info.LinkType -eq 'Junction') { $info.Target } else { $info.FullName }"`) do (
-    set resolved_bin_path=%%A
-)
-
-REM Use delayed expansion for resolved_bin_path!
-set "bin_path=!resolved_bin_path!"
+REM Resolve bin_path if it is a symlink or junction. This runs on every call, so
+REM avoid the startup time of PowerShell.
+for /f "tokens=2 delims=[]" %%A in ('dir /al "%bin_path%" 2^>nul ^| findstr /c:"<SYMLINK" /c:"<JUNCTION"') do set "bin_path=%%A"
 
 REM Get own path and directory
 set "own_path=%~f0"
@@ -148,6 +144,11 @@ if exist "%own_dir%\_%own_name%_watch_files.txt" (
     )
 )
 
+REM Use Windows PowerShell, which every Windows installation has. pwsh may be missing.
+set "powershell=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+REM The commands below reset PSModulePath, as one inherited from pwsh lists modules
+REM that Windows PowerShell cannot load.
+
 set "rebuild_env=False"
 set "lock_file=!watch_base!\bazel_env.lock"
 
@@ -157,7 +158,7 @@ if %files_to_watch_count% gtr 0 (
     )
 
     REM Check if files have changed using PowerShell
-    pwsh -NoProfile -Command "function Get-Hash($f) { $sha256=[System.Security.Cryptography.SHA256]::Create(); $stream=[System.IO.File]::OpenRead($f); $hash=[BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-','').ToLower(); $stream.Close(); $sha256.Dispose(); return $hash }; $lockFile='!lock_file!'; $watchFiles=Get-Content '%watch_files_list%'; $lockContent=@{}; if (Test-Path $lockFile) { Get-Content $lockFile | ForEach-Object { if ($_ -match '^(\S+)\s+(.+)$') { $lockContent[$matches[2]]=$matches[1] } } }; $changed=$false; foreach ($file in $watchFiles) { if (Test-Path $file) { $hash=Get-Hash $file; if ($lockContent[$file] -ne $hash) { $changed=$true; break } } else { $changed=$true; break } }; if (($watchFiles.Count -ne $lockContent.Count) -or $changed) { exit 1 } else { exit 0 }"
+    "%powershell%" -NoProfile -Command "$env:PSModulePath=$PSHOME+'\Modules'; function Get-Hash($f) { $sha256=[System.Security.Cryptography.SHA256]::Create(); $stream=[System.IO.File]::OpenRead($f); $hash=[BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-','').ToLower(); $stream.Close(); $sha256.Dispose(); return $hash }; $lockFile='!lock_file!'; $watchFiles=Get-Content '%watch_files_list%'; $lockContent=@{}; if (Test-Path $lockFile) { Get-Content $lockFile | ForEach-Object { if ($_ -match '^(\S+)\s+(.+)$') { $lockContent[$matches[2]]=$matches[1] } } }; $changed=$false; foreach ($file in $watchFiles) { if (Test-Path $file) { $hash=Get-Hash $file; if ($lockContent[$file] -ne $hash) { $changed=$true; break } } else { $changed=$true; break } }; if (($watchFiles.Count -ne $lockContent.Count) -or $changed) { exit 1 } else { exit 0 }"
     if !errorlevel! neq 0 (
         set "rebuild_env=True"
     )
@@ -173,7 +174,7 @@ if "!rebuild_env!"=="True" (
         
         REM Update lock file with new hashes
         if %files_to_watch_count% gtr 0 (
-            pwsh -NoProfile -Command "$watchFiles=Get-Content '%watch_files_list%'; $output=@(); foreach ($file in $watchFiles) { if (Test-Path $file) { $hash=(Get-FileHash -Algorithm SHA256 $file).Hash.ToLower(); $output+=\"$hash  $file\" } }; $output | Set-Content '!lock_file!'"
+            "%powershell%" -NoProfile -Command "$env:PSModulePath=$PSHOME+'\Modules'; $watchFiles=Get-Content '%watch_files_list%'; $output=@(); foreach ($file in $watchFiles) { if (Test-Path $file) { $hash=(Get-FileHash -Algorithm SHA256 $file).Hash.ToLower(); $output+=\"$hash  $file\" } }; $output | Set-Content '!lock_file!'"
         )
         
         REM Clean up temp file

@@ -32,7 +32,7 @@ if [ "$is_windows" = true ]; then
   # rlocation returns windows paths; convert to unix style for this bash script
   build_workspace_directory="$(echo "$build_workspace_directory" | sed -E 's|^([a-zA-Z]):|/\L\1|; s|\\|/|g')"
   build_workspace_directory_plat="$(echo "$build_workspace_directory_plat" | sed -E 's|/|\\|g')"
-  windows_path_snippet=":/C/WINDOWS/System32:/C/Program Files/PowerShell/7"
+  windows_path_snippet=":/C/WINDOWS/System32"
   scriptext=".bat"
   exeext=".exe"
   fake_bazel="$build_workspace_directory_plat\\fake_bazel.bat"

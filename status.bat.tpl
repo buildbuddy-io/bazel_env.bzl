@@ -96,12 +96,14 @@ if !errorlevel! equ 0 (
 )
 
 rem Clean up stale tools
+rem Use Windows PowerShell, which every Windows installation has. pwsh may be missing.
+set "powershell=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 set cleaned=0
 for %%f in ("{{bin_dir}}\*") do (
     set "filename=%%~nxf"
     set "filename=!filename:.bat=!"
     set "filename=!filename:.runfiles_manifest=!"
-    pwsh -NoProfile -Command "if ('!filename!' -notmatch '{{tools_regex}}') { exit 0 } else { exit 1 }" >nul 2>&1
+    "%powershell%" -NoProfile -Command "if ('!filename!' -notmatch '{{tools_regex}}') { exit 0 } else { exit 1 }" >nul 2>&1
     if !errorlevel! equ 0 (
         del /f /q "%%f" >nul 2>&1
         rmdir /s /q "%%f" >nul 2>&1

@@ -156,7 +156,6 @@ Toolchains available at stable relative paths:
   * jdk:               .bazel_env/toolchains/jdk
   * python:            .bazel_env/toolchains/python
   * nodejs:            .bazel_env/toolchains/nodejs
-  * rust:              .bazel_env/toolchains/rust
   * rules_python_docs: .bazel_env/toolchains/rules_python_docs
 ${toolchain_type_toolchains}
 ⚠️  Remember to run 'hash -r' in bash to update the locations of binaries on the PATH.
@@ -299,8 +298,6 @@ if [ "$TOOLCHAIN_TYPES_SUPPORTED" = true ]; then
 fi
 assert_cmd_output "$jdk_toolchain_java --version" "openjdk 17.0.* LTS"
 assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/python/bin/python3 --version" "Python 3.11.8"
-assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/rust/bin/cargo --version" "cargo 1.80.0 (376290515 2024-07-16)"
-assert_cmd_output "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/rust/bin/rustc --version" "rustc 1.80.0 (051478957 2024-07-21)"
 [[ -f "$build_workspace_directory/bazel-out/bazel_env-opt/bin/bazel_env/toolchains/rules_python_docs/extending.md" ]]
 
 #### Running from outside workspace ####

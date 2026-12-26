@@ -28,6 +28,77 @@ fi
 TOOLS_BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/{{name}}/bin" && pwd -P)"
 BAZEL_ENV_ROOT="$(dirname "$TOOLS_BIN_DIR")"
 
+_bazel_env_abs_file() {
+  (cd "$(dirname "$1")" && printf '%s/%s\n' "$PWD" "$(basename "$1")")
+}
+
+_bazel_env_setup_runfiles() {
+  local own_path="$1"
+  local runfiles_lib_rel="bazel_tools/tools/bash/runfiles/runfiles.bash"
+  if [[ "${RUNFILES_MANIFEST_ONLY:-}" != "1" && -f "${own_path}.runfiles/${runfiles_lib_rel}" ]]; then
+    RUNFILES_DIR="${own_path}.runfiles"
+    export RUNFILES_DIR
+    unset RUNFILES_MANIFEST_FILE RUNFILES_MANIFEST_ONLY
+  elif [[ -f "${own_path}.runfiles_manifest" ]]; then
+    RUNFILES_MANIFEST_FILE="${own_path}.runfiles_manifest"
+    export RUNFILES_MANIFEST_FILE
+    export RUNFILES_MANIFEST_ONLY=1
+    unset RUNFILES_DIR
+  elif [[ "${RUNFILES_MANIFEST_ONLY:-}" != "1" && -n "${RUNFILES_DIR:-}" && -d "${RUNFILES_DIR}" ]]; then
+    RUNFILES_DIR="$(cd "$RUNFILES_DIR" && pwd)"
+    export RUNFILES_DIR
+    unset RUNFILES_MANIFEST_FILE RUNFILES_MANIFEST_ONLY
+  elif [[ -n "${RUNFILES_MANIFEST_FILE:-}" && -f "${RUNFILES_MANIFEST_FILE}" ]]; then
+    RUNFILES_MANIFEST_FILE="$(_bazel_env_abs_file "$RUNFILES_MANIFEST_FILE")"
+    export RUNFILES_MANIFEST_FILE
+    export RUNFILES_MANIFEST_ONLY=1
+    unset RUNFILES_DIR
+  else
+    echo "ERROR: could not locate runfiles for status_hook of {{label}}." >&2
+    exit 1
+  fi
+
+  if [[ -n "${RUNFILES_DIR:-}" ]]; then
+    export RUNFILES="$RUNFILES_DIR"
+    export JAVA_RUNFILES="$RUNFILES_DIR"
+    export PYTHON_RUNFILES="$RUNFILES_DIR"
+  else
+    unset RUNFILES JAVA_RUNFILES PYTHON_RUNFILES
+  fi
+}
+
+_bazel_env_run_status_hook() {
+  local hook_bin
+  hook_bin="$(
+    set +e
+    f=bazel_tools/tools/bash/runfiles/runfiles.bash
+    # shellcheck disable=SC1090
+    source "${RUNFILES_DIR:-/dev/null}/$f" 2>/dev/null || \
+      source "$(grep -sm1 "^$f " "${RUNFILES_MANIFEST_FILE:-/dev/null}" | cut -f2- -d' ')" 2>/dev/null || \
+      { echo >&2 "ERROR: cannot find $f"; exit 1; }
+    set -e
+    runfiles_rlocation_checked {{status_hook_rlocation_path}}
+  )"
+  if [[ -z "$hook_bin" || ! -e "$hook_bin" ]]; then
+    echo "ERROR: could not resolve status_hook executable ({{status_hook_rlocation_path}})." >&2
+    exit 1
+  fi
+  (
+    export BAZEL_ENV_NAME={{name_quoted}}
+    export BAZEL_ENV_LABEL={{label_quoted}}
+    export BAZEL_ENV_DIR="$PWD/$SYMLINK_NAME"
+    export BAZEL_ENV_SYMLINK_PATH={{symlink_path_quoted}}
+    export BAZEL_ENV_MARKER={{unique_name_tool_quoted}}
+    {{status_hook_env}}
+    exec "$hook_bin" {{status_hook_args}}
+  )
+}
+
+if [[ {{has_status_hook}} == True && "$subcommand" == "status" ]]; then
+  _bazel_env_own_path="$(_bazel_env_abs_file "${BASH_SOURCE[0]}")"
+  _bazel_env_setup_runfiles "$_bazel_env_own_path"
+fi
+
 cd "$BUILD_WORKSPACE_DIRECTORY/{{package_path}}"
 
 SYMLINK_NAME="{{symlink_name}}"
@@ -67,7 +138,9 @@ cat << 'EOF'
 
 EOF
 
-if [[ {{has_tools}} == True ]]; then
+if [[ {{has_status_hook}} == True ]]; then
+  _bazel_env_run_status_hook
+elif [[ {{has_tools}} == True ]]; then
 
 if type direnv >/dev/null 2>/dev/null; then
     echo "✅ direnv is installed"
@@ -121,7 +194,9 @@ EOF
 
     exit 1
 fi
+fi
 
+if [[ {{has_tools}} == True ]]; then
 cat << 'EOF'
 
 Tools available in PATH:
